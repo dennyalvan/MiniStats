@@ -51,6 +51,8 @@ void sensorsGpu(int wantGpu);
 void sensorsDetail(void);
 void sensorsBatteryInfo(void);
 int sensorsProcs(const Proc **out);
+/* Suhu core tertinggi (C) dari Core Temp yang sedang berjalan; NA bila tidak ada. */
+int sensorsCoreMax(void);
 void sensorsTopFree(void);
 void sensorsShutdown(void);
 int gpuHelper(DWORD parentPid);

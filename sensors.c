@@ -509,6 +509,32 @@ static void readProcesses(void) {
     free(buf);
 }
 
+/* Windows tidak memberi suhu per core tanpa driver, jadi dibaca dari memori bersama Core Temp. */
+int sensorsCoreMax(void) {
+    typedef struct {
+        unsigned load[256], tjMax[128], cores, cpus;
+        float temp[256], vid, speed, fsb, multiplier;
+        char name[100];
+        unsigned char fahrenheit, deltaToTjMax;
+    } CoreTemp;
+    HANDLE map = OpenFileMappingW(FILE_MAP_READ, FALSE, L"CoreTempMappingObjectEx");
+    if (!map) return NA;
+    int best = NA;
+    const CoreTemp *d = MapViewOfFile(map, FILE_MAP_READ, 0, 0, sizeof *d);
+    if (d) {
+        unsigned n = d->cores * d->cpus;
+        for (unsigned i = 0; d->cores && i < n && i < 256; i++) {
+            float t = d->temp[i];
+            if (d->deltaToTjMax) t = d->tjMax[i / d->cores % 128] - t;
+            else if (d->fahrenheit) t = (t - 32) * 5 / 9;
+            if (t > 0 && t < 150 && (int)(t + 0.5f) > best) best = (int)(t + 0.5f);
+        }
+        UnmapViewOfFile(d);
+    }
+    CloseHandle(map);
+    return best;
+}
+
 int sensorsProcs(const Proc **out) {
     *out = procs;
     return procCount;

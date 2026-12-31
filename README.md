@@ -16,7 +16,7 @@ Jalankan `MiniStats.exe` dari Explorer. Tidak perlu instalasi dan tidak perlu ha
   Proses inti Windows dikunci.
 - **Ikon tray**: klik kiri membuka popup CPU, klik kanan untuk menu.
 - **Pengaturan**: modul yang tampil, angka RAM (persen atau GB terpakai, di halaman RAM), mode gelap
-  popup, jalankan saat Windows mulai dan interval. Warna widget mengikuti taskbar. Huruf memakai Segoe UI Variable Display.
+  popup, jalankan saat Windows mulai, interval, dan bahasa (Indonesia atau Inggris, di halaman Umum). Warna widget mengikuti taskbar. Huruf memakai Segoe UI Variable Display.
 
 Windows 11 tidak punya API resmi untuk widget di taskbar, jadi widget ditempel sebagai jendela anak
 di taskbar utama. Pembaruan Windows bisa mengubah cara ini.
@@ -30,6 +30,7 @@ registry `HKCU\Software\MiniStats`.
 | CPU total dan per core | `NtQuerySystemInformation` |
 | Suhu CPU, kipas, suhu GPU di bar | driver `ATKACPI` (hanya laptop ASUS, perintah baca saja) |
 | Beban, VRAM, daya GPU | `nvml.dll` (NVIDIA), di proses pembantu saat popup terbuka |
+| Suhu core tertinggi (opsional, pil CPU) | memori bersama [Core Temp](https://www.alcpu.com/CoreTemp/), harus berjalan |
 | RAM, disk, jaringan, baterai | API Windows standar |
 
 Di PC selain ASUS, suhu CPU dan kipas tidak ditampilkan.

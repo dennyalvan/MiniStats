@@ -41,16 +41,24 @@ int WINAPI GdipDrawArcI(void *, void *, int, int, int, int, float, float);
 
 enum { M_CPU, M_GPU, M_RAM, M_DISK, M_NET, M_BATT, M_SENS, M_GEN, M_COUNT };
 enum {
-    A_NONE, A_GEAR,
+    A_NONE, A_GEAR, A_TASKMGR,
     A_WIDGET = 100, A_SIDE = 200, A_RAMGB = 300, A_SHOW = 400, A_TOP, A_DARK, A_AUTO, A_BAR, A_GPULOAD,
-    A_INTERVAL = 500, A_TRAY = 600, A_QUIT = 700, A_ROW = 800, A_KILL = 820, A_SORT = 830
+    A_INTERVAL = 500, A_TRAY = 600, A_QUIT = 700, A_ROW = 800, A_KILL = 820, A_SORT = 830, A_LANG = 840, A_CORETEMP = 850
 };
 
-static const WCHAR *names[M_COUNT] = { L"CPU", L"GPU", L"RAM", L"Disk", L"Jaringan", L"Baterai", L"Sensor", L"Umum" };
 
 static struct {
-    int show[7], top, dark, bar, gpuLoad, interval, tray, ramGb;
+    int show[7], top, dark, bar, gpuLoad, interval, tray, ramGb, lang, coreTemp;
 } C;
+
+/* lang: 0 = Indonesia, 1 = Inggris */
+#define TR(id, en) (C.lang ? (en) : (id))
+
+static const WCHAR *moduleName(int m) {
+    const WCHAR *names[M_COUNT] = { L"CPU", L"GPU", L"RAM", L"Disk", TR(L"Jaringan", L"Network"),
+                                    TR(L"Baterai", L"Battery"), L"Sensor", TR(L"Umum", L"General") };
+    return names[m];
+}
 
 static HWND wMain, wBar, wPop, wSet;
 static HINSTANCE hInst;
@@ -230,9 +238,9 @@ static void fmtTemp(int v, WCHAR *o) {
 
 static void fmtDuration(ULONGLONG secs, WCHAR *o) {
     int d = (int)(secs / 86400), h = (int)(secs / 3600 % 24), m = (int)(secs / 60 % 60);
-    if (d) swprintf(o, 32, L"%d hari, %d jam", d, h);
-    else if (h) swprintf(o, 32, L"%d jam %d mnt", h, m);
-    else swprintf(o, 32, L"%d mnt", m);
+    if (d) swprintf(o, 32, TR(L"%d hari, %d jam", L"%d days, %d h"), d, h);
+    else if (h) swprintf(o, 32, TR(L"%d jam %d mnt", L"%d h %d min"), h, m);
+    else swprintf(o, 32, TR(L"%d mnt", L"%d min"), m);
 }
 
 static double peak(const float *a, const float *b, double min) {
@@ -301,13 +309,13 @@ static int widget(Cv *c, int m, int right, int h, int active) {
         if (S.cpuTemp != NA) swprintf(in, 16, L"%d\x00B0", S.cpuTemp);
         else wcscpy(in, L"-");
         pct = S.cpuTemp != NA ? S.cpuTemp : 0;
-        wcscpy(a, L"Kipas");
+        wcscpy(a, TR(L"Kipas", L"Fan"));
         if (S.cpuRpm != NA) swprintf(b, 32, L"%d", S.cpuRpm);
         else wcscpy(b, L"-");
         tw = px(28);
     } else {
         int v = m == M_CPU ? S.cpu : m == M_RAM ? S.ram : m == M_BATT ? S.batt : (int)(diskPct() + 0.5);
-        wcscpy(a, m == M_DISK ? L"SSD" : m == M_BATT ? L"Bat" : names[m]);
+        wcscpy(a, m == M_DISK ? L"SSD" : m == M_BATT ? L"Bat" : moduleName(m));
         if (m == M_GPU && !S.gpuRead) { /* tanpa NVML yang tersedia hanya suhu */
             v = S.gpuTemp;
             if (v != NA) swprintf(in, 16, L"%d\x00B0", v);
@@ -318,6 +326,13 @@ static int widget(Cv *c, int m, int right, int h, int active) {
         }
         pct = v;
         tw = textWidth(c, 11, FW_SEMIBOLD, a) + px(2);
+        if (m == M_CPU && C.coreTemp) {
+            int core = sensorsCoreMax(), temp = core != NA ? core : S.cpuTemp;
+            if (core != NA) wcscpy(a, L"Core"); /* "CPU" = sensor laptop, bukan per core */
+            if (temp != NA) swprintf(b, 32, L"%d\x00B0""C", temp);
+            else wcscpy(b, L"-");
+            tw = px(32);
+        }
         if (m == M_RAM && C.ramGb) {
             swprintf(b, 32, L"%.1f GB", S.ramUsed / GB);
             tw = px(44);
@@ -385,12 +400,31 @@ typedef struct { Cv *c; int y; } Flow;
 #define IX px(12)
 #define IW px(PW - 24)
 
+/* Ikon dari font ikon bawaan Windows. */
+static void glyph(Cv *c, int x, int y, int d, DWORD color, WCHAR code) {
+    static HFONT f;
+    static int fdpi;
+    if (!f || fdpi != dpi) {
+        if (f) DeleteObject(f);
+        fdpi = dpi;
+        f = CreateFontW(-px(14), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, DEFAULT_QUALITY, 0,
+                        L"Segoe Fluent Icons");
+    }
+    RECT r = { x, y, x + d, y + d };
+    SelectObject(c->dc, f);
+    SetTextColor(c->dc, cr(color));
+    SetBkMode(c->dc, TRANSPARENT);
+    DrawTextW(c->dc, &code, 1, &r, DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+}
+
+
 static void header(Flow *f, const WCHAR *title) {
     Theme t = theme();
     Cv *c = f->c;
     text(c, 0, 0, px(PW), px(38), 13, FW_SEMIBOLD, t.fg, DT_CENTER, title);
     for (int i = 0; i < 3; i++) rect(c, IX + px(i * 5), px(25 - 4 * (i + 1)), px(3), px(4 * (i + 1) - 1), t.muted);
-    text(c, px(PW - 36), 0, px(28), px(38), 16, FW_NORMAL, t.muted, DT_CENTER, L"\x2699");
+    glyph(c, px(PW - 34), px(7), px(24), t.muted, 0xE713);
+    hit(&popHits, 0, 0, px(44), px(38), A_TASKMGR);
     hit(&popHits, px(PW - 40), 0, px(40), px(38), A_GEAR);
     f->y = px(38);
 }
@@ -431,7 +465,7 @@ static void gauge(Flow *f, const double *pct, const DWORD *col, int n, int shown
 
 static void history(Flow *f, const float *a, const float *b, double max, DWORD color) {
     Theme t = theme();
-    section(f, L"Riwayat pemakaian");
+    section(f, TR(L"Riwayat pemakaian", L"Usage history"));
     rrect(f->c, IX, f->y, IW, px(56), px(3), t.track);
     area(f->c, IX, f->y, IW, px(56), a, max, color, 190);
     if (b) area(f->c, IX, f->y, IW, px(56), b, max, RED, 170);
@@ -444,7 +478,7 @@ static void popupCpu(Flow *f) {
     fmtTemp(S.cpuTemp, temp);
     if (S.cpuGhz > 0) swprintf(freq, 24, L"%.2f GHz", S.cpuGhz);
     fmtDuration(GetTickCount64() / 1000, up);
-    const WCHAR *values[3] = { temp, freq, up }, *labels[3] = { L"Suhu", L"Frekuensi", L"Waktu aktif" };
+    const WCHAR *values[3] = { temp, freq, up }, *labels[3] = { TR(L"Suhu", L"Temperature"), TR(L"Frekuensi", L"Frequency"), TR(L"Waktu aktif", L"Uptime") };
     double pct[2] = { S.cpuSys, S.cpuUser };
     DWORD col[2] = { RED, BLUE };
     gauge(f, pct, col, 2, S.cpu, values, labels);
@@ -461,12 +495,12 @@ static void popupCpu(Flow *f) {
     swprintf(a, 24, L"%d%%", S.cpuSys);
     swprintf(b, 24, L"%d%%", S.cpuUser);
     swprintf(d, 24, L"%d%%", 100 - S.cpu);
-    row(f, L"Sistem", a, RED);
-    row(f, L"Pengguna", b, BLUE);
-    row(f, L"Menganggur", d, t.track);
+    row(f, TR(L"Sistem", L"System"), a, RED);
+    row(f, TR(L"Pengguna", L"User"), b, BLUE);
+    row(f, TR(L"Menganggur", L"Idle"), d, t.track);
     if (S.cpuRpm != NA) {
         swprintf(a, 24, L"%d RPM", S.cpuRpm);
-        row(f, L"Kipas CPU", a, 0);
+        row(f, TR(L"Kipas CPU", L"CPU fan"), a, 0);
     }
 }
 
@@ -480,16 +514,16 @@ static void popupGpu(Flow *f) {
         fmtBytes((double)S.vramTotal, total);
     }
     if (S.gpuRpm != NA) swprintf(rpm, 24, L"%d RPM", S.gpuRpm);
-    const WCHAR *values[3] = { temp, watt, rpm }, *labels[3] = { L"Suhu", L"Daya", L"Kipas" };
+    const WCHAR *values[3] = { temp, watt, rpm }, *labels[3] = { TR(L"Suhu", L"Temperature"), TR(L"Daya", L"Power"), TR(L"Kipas", L"Fan") };
     double pct = S.gpuUtil > 0 ? S.gpuUtil : 0;
     DWORD col = BLUE;
     gauge(f, &pct, &col, 1, (int)pct, values, labels);
     history(f, H.gpu, NULL, 100, BLUE);
     section(f, L"Detail");
     row(f, L"Model", S.gpuName, 0);
-    row(f, L"VRAM terpakai", used, BLUE);
+    row(f, TR(L"VRAM terpakai", L"VRAM used"), used, BLUE);
     row(f, L"VRAM total", total, t.track);
-    row(f, L"Status", !S.gpuAwake ? L"Tidur (hemat daya)" : S.gpuRead ? L"Aktif" : L"Membaca...", 0);
+    row(f, L"Status", !S.gpuAwake ? TR(L"Tidur (hemat daya)", L"Asleep (saving power)") : S.gpuRead ? TR(L"Aktif", L"Active") : TR(L"Membaca...", L"Reading..."), 0);
 }
 
 static void popupRam(Flow *f) {
@@ -504,17 +538,17 @@ static void popupRam(Flow *f) {
     fmtBytes(k, kernel);
     fmtBytes(z, comp);
     fmtBytes((double)S.ramAvail, avail);
-    const WCHAR *values[3] = { used, total, swap }, *labels[3] = { L"Terpakai", L"Total", L"Swap" };
+    const WCHAR *values[3] = { used, total, swap }, *labels[3] = { TR(L"Terpakai", L"Used"), L"Total", L"Swap" };
     double n = S.ramTotal ? (double)S.ramTotal : 1;
     double pct[3] = { a * 100 / n, k * 100 / n, z * 100 / n };
     DWORD col[3] = { BLUE, ORANGE, RED };
     gauge(f, pct, col, 3, S.ram, values, labels);
     history(f, H.ram, NULL, 100, BLUE);
     section(f, L"Detail");
-    row(f, L"Aplikasi", app, BLUE);
+    row(f, TR(L"Aplikasi", L"Apps"), app, BLUE);
     row(f, L"Kernel", kernel, ORANGE);
-    row(f, L"Terkompresi", comp, RED);
-    row(f, L"Tersedia", avail, t.track);
+    row(f, TR(L"Terkompresi", L"Compressed"), comp, RED);
+    row(f, TR(L"Tersedia", L"Available"), avail, t.track);
 }
 
 static void popupDisk(Flow *f) {
@@ -524,14 +558,14 @@ static void popupDisk(Flow *f) {
     fmtBytes((double)S.diskTotal, cap);
     fmtRate(S.diskR, r);
     fmtRate(S.diskW, w);
-    const WCHAR *values[3] = { freeB, used, cap }, *labels[3] = { L"Kosong", L"Terpakai", L"Kapasitas C:" };
+    const WCHAR *values[3] = { freeB, used, cap }, *labels[3] = { TR(L"Kosong", L"Free"), TR(L"Terpakai", L"Used"), TR(L"Kapasitas C:", L"C: capacity") };
     double pct = diskPct();
     DWORD col = BLUE;
     gauge(f, &pct, &col, 1, (int)(pct + .5), values, labels);
     history(f, H.diskR, H.diskW, peak(H.diskR, H.diskW, 1048576), BLUE);
     section(f, L"Detail");
-    row(f, L"Baca", r, BLUE);
-    row(f, L"Tulis", w, RED);
+    row(f, TR(L"Baca", L"Read"), r, BLUE);
+    row(f, TR(L"Tulis", L"Write"), w, RED);
 }
 
 static void popupNet(Flow *f) {
@@ -543,19 +577,19 @@ static void popupNet(Flow *f) {
     swprintf(b, 32, L"\x2193 %ls", d);
     text(f->c, IX, f->y + px(6), IW / 2, px(28), 17, FW_SEMIBOLD, C.dark ? 0xFF8A9C : 0xC8102E, DT_CENTER, a);
     text(f->c, IX + IW / 2, f->y + px(6), IW / 2, px(28), 17, FW_SEMIBOLD, C.dark ? 0x7AB8FF : 0x0060C7, DT_CENTER, b);
-    text(f->c, IX, f->y + px(34), IW / 2, px(16), 11, FW_NORMAL, t.muted, DT_CENTER, L"unggah");
-    text(f->c, IX + IW / 2, f->y + px(34), IW / 2, px(16), 11, FW_NORMAL, t.muted, DT_CENTER, L"unduh");
+    text(f->c, IX, f->y + px(34), IW / 2, px(16), 11, FW_NORMAL, t.muted, DT_CENTER, TR(L"unggah", L"upload"));
+    text(f->c, IX + IW / 2, f->y + px(34), IW / 2, px(16), 11, FW_NORMAL, t.muted, DT_CENTER, TR(L"unduh", L"download"));
     f->y += px(54);
     history(f, H.netD, H.netU, peak(H.netD, H.netU, 102400), BLUE);
     fmtBytes((double)S.netTotalU, tu);
     fmtBytes((double)S.netTotalD, td);
     section(f, L"Detail");
-    row(f, L"Total unggah", tu, RED);
-    row(f, L"Total unduh", td, BLUE);
-    section(f, L"Antarmuka");
-    row(f, L"Nama", S.netName[0] ? S.netName : L"-", 0);
-    row(f, L"Status", S.netUp ? L"Terhubung" : L"Terputus", 0);
-    row(f, L"IP lokal", S.netIp[0] ? S.netIp : L"-", 0);
+    row(f, TR(L"Total unggah", L"Total uploaded"), tu, RED);
+    row(f, TR(L"Total unduh", L"Total downloaded"), td, BLUE);
+    section(f, TR(L"Antarmuka", L"Interface"));
+    row(f, TR(L"Nama", L"Name"), S.netName[0] ? S.netName : L"-", 0);
+    row(f, L"Status", S.netUp ? TR(L"Terhubung", L"Connected") : TR(L"Terputus", L"Disconnected"), 0);
+    row(f, TR(L"IP lokal", L"Local IP"), S.netIp[0] ? S.netIp : L"-", 0);
 }
 
 static void popupBattery(Flow *f) {
@@ -570,26 +604,26 @@ static void popupBattery(Flow *f) {
     swprintf(p, 16, L"%d%%", level);
     text(f->c, IX + IW / 2, f->y + px(6), IW / 2, px(30), 20, FW_SEMIBOLD, t.fg, DT_CENTER, p);
     text(f->c, IX + IW / 2, f->y + px(36), IW / 2, px(16), 11, FW_NORMAL, t.muted, DT_CENTER,
-         S.charging ? L"Mengisi daya" : S.ac ? L"Adaptor AC" : L"Memakai baterai");
+         S.charging ? TR(L"Mengisi daya", L"Charging") : S.ac ? TR(L"Adaptor AC", L"AC adapter") : TR(L"Memakai baterai", L"On battery"));
     f->y += px(58);
     history(f, H.batt, NULL, 100, GREEN);
     swprintf(watt, 24, L"%+.1f W", S.battWatt);
     if (S.battSecs > 0) fmtDuration(S.battSecs, time);
     section(f, L"Detail");
-    row(f, L"Sumber", S.ac ? L"Adaptor AC" : L"Baterai", 0);
-    row(f, L"Daya baterai", watt, 0);
-    row(f, S.charging ? L"Penuh dalam" : L"Sisa waktu", time, 0);
+    row(f, TR(L"Sumber", L"Source"), S.ac ? TR(L"Adaptor AC", L"AC adapter") : TR(L"Baterai", L"Battery"), 0);
+    row(f, TR(L"Daya baterai", L"Battery power"), watt, 0);
+    row(f, S.charging ? TR(L"Penuh dalam", L"Full in") : TR(L"Sisa waktu", L"Time left"), time, 0);
     if (S.battDesign) {
-        section(f, L"Kesehatan");
+        section(f, TR(L"Kesehatan", L"Health"));
         swprintf(a, 32, L"%lu mWh", S.battFull);
-        row(f, L"Kapasitas penuh", a, 0);
+        row(f, TR(L"Kapasitas penuh", L"Full capacity"), a, 0);
         swprintf(a, 32, L"%lu mWh", S.battDesign);
-        row(f, L"Kapasitas desain", a, 0);
+        row(f, TR(L"Kapasitas desain", L"Design capacity"), a, 0);
         swprintf(a, 32, L"%.0f%%", S.battFull * 100.0 / S.battDesign);
-        row(f, L"Kesehatan", a, GREEN);
+        row(f, TR(L"Kesehatan", L"Health"), a, GREEN);
         if (S.battCycles) {
             swprintf(a, 32, L"%lu", S.battCycles);
-            row(f, L"Siklus", a, 0);
+            row(f, TR(L"Siklus", L"Cycles"), a, 0);
         }
     }
 }
@@ -609,42 +643,25 @@ static void fanRow(Flow *f, const WCHAR *label, int rpm) {
 static void popupSensors(Flow *f) {
     WCHAR a[24];
     if (S.cpuRpm != NA || S.gpuRpm != NA) {
-        section(f, L"Kipas");
+        section(f, TR(L"Kipas", L"Fan"));
         if (S.cpuRpm != NA) fanRow(f, L"CPU", S.cpuRpm);
         if (S.gpuRpm != NA) fanRow(f, L"GPU", S.gpuRpm);
     }
-    section(f, L"Suhu");
+    section(f, TR(L"Suhu", L"Temperature"));
     fmtTemp(S.cpuTemp, a);
     row(f, L"CPU", a, 0);
     fmtTemp(S.gpuTemp, a);
     row(f, L"GPU", a, 0);
-    section(f, L"Daya");
+    section(f, TR(L"Daya", L"Power"));
     if (S.gpuRead) {
         swprintf(a, 24, L"%.0f W", S.gpuWatt);
         row(f, L"GPU", a, 0);
     }
     swprintf(a, 24, L"%+.1f W", S.battWatt);
-    row(f, L"Baterai", a, 0);
+    row(f, TR(L"Baterai", L"Battery"), a, 0);
 }
 
 static void openSettings(int m);
-
-/* Ikon dari font ikon bawaan Windows. */
-static void glyph(Cv *c, int x, int y, int d, DWORD color, WCHAR code) {
-    static HFONT f;
-    static int fdpi;
-    if (!f || fdpi != dpi) {
-        if (f) DeleteObject(f);
-        fdpi = dpi;
-        f = CreateFontW(-px(14), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, DEFAULT_QUALITY, 0,
-                        L"Segoe Fluent Icons");
-    }
-    RECT r = { x, y, x + d, y + d };
-    SelectObject(c->dc, f);
-    SetTextColor(c->dc, cr(color));
-    SetBkMode(c->dc, TRANSPARENT);
-    DrawTextW(c->dc, &code, 1, &r, DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
-}
 
 /* ---------- tabel proses (sama di semua pil) ---------- */
 
@@ -683,9 +700,9 @@ static void forceQuit(const WCHAR *name) {
         if (p) CloseHandle(p);
     }
     CloseHandle(snap);
-    if (!done && failed) wcscpy(notice, L"Gagal: perlu hak admin");
-    else if (failed) swprintf(notice, 64, L"%d dimatikan, %d gagal", done, failed);
-    else swprintf(notice, 64, L"%d proses dimatikan", done);
+    if (!done && failed) wcscpy(notice, TR(L"Gagal: perlu hak admin", L"Failed: admin rights needed"));
+    else if (failed) swprintf(notice, 64, TR(L"%d dimatikan, %d gagal", L"%d ended, %d failed"), done, failed);
+    else swprintf(notice, 64, TR(L"%d proses dimatikan", L"%d processes ended"), done);
 }
 
 static double procValue(const Proc *p, int col) { return col == 0 ? p->cpu : col == 1 ? p->ram : p->io; }
@@ -719,10 +736,10 @@ static void procTable(Flow *f) {
         nShown = m;
     }
 
-    section(f, locked ? L"Proses teratas (urutan terkunci)" : L"Proses teratas");
+    section(f, locked ? TR(L"Proses teratas (urutan terkunci)", L"Top processes (order locked)") : TR(L"Proses teratas", L"Top processes"));
     int wIo = px(58), wRam = px(58), wCpu = px(46), wLock = px(16);
     int xIo = IX + IW - wLock - wIo, xRam = xIo - wRam, xCpu = xRam - wCpu;
-    text(c, IX, f->y, xCpu - IX, px(18), 10, FW_NORMAL, t.muted, DT_LEFT, L"Nama");
+    text(c, IX, f->y, xCpu - IX, px(18), 10, FW_NORMAL, t.muted, DT_LEFT, TR(L"Nama", L"Name"));
     static const WCHAR *heads[3] = { L"CPU", L"RAM", L"I/O /s" };
     int hx[3] = { xCpu, xRam, xIo }, hw[3] = { wCpu, wRam, wIo };
     for (int i = 0; i < 3; i++) {
@@ -772,7 +789,7 @@ static void procTable(Flow *f) {
             fmtIo(row[i]->io, v);
             text(c, xIo, f->y + px(2), wIo, px(18), 11, sortCol == 2 ? FW_SEMIBOLD : FW_NORMAL, t.fg, DT_RIGHT, v);
         } else {
-            text(c, xCpu, f->y + px(2), IX + IW - wLock - xCpu, px(18), 11, FW_NORMAL, t.muted, DT_RIGHT, L"selesai");
+            text(c, xCpu, f->y + px(2), IX + IW - wLock - xCpu, px(18), 11, FW_NORMAL, t.muted, DT_RIGHT, TR(L"selesai", L"exited"));
         }
         if (guard) glyph(c, IX + IW - px(14), f->y + px(3), px(16), t.muted, 0xE72E);
 
@@ -789,8 +806,8 @@ static void procTable(Flow *f) {
     /* kaki: pilihan di kiri, tombol di pojok kanan bawah */
     f->y += px(6);
     WCHAR info[80];
-    if (selected[0]) swprintf(info, 80, L"Dipilih: %ls", selected);
-    else wcscpy(info, notice[0] ? notice : L"Klik baris untuk memilih");
+    if (selected[0]) swprintf(info, 80, TR(L"Dipilih: %ls", L"Selected: %ls"), selected);
+    else wcscpy(info, notice[0] ? notice : TR(L"Klik baris untuk memilih", L"Click a row to select"));
     text(c, IX, f->y, IW - px(104), px(28), 11, FW_NORMAL, t.muted, DT_LEFT, info);
     int bw = px(96), bx = IX + IW - bw, ready = selected[0] && !protectedName(selected);
     rrect(c, bx, f->y, bw, px(28), px(14), ready ? 0xC8102E : t.track);
@@ -800,6 +817,10 @@ static void procTable(Flow *f) {
 }
 
 static void popupClick(int id) {
+    if (id == A_TASKMGR) {
+        ShellExecuteW(NULL, L"open", L"taskmgr.exe", NULL, NULL, SW_SHOWNORMAL);
+        return;
+    }
     if (id == A_GEAR) {
         openSettings(popModule);
         return;
@@ -812,7 +833,7 @@ static void popupClick(int id) {
         const WCHAR *name = shown[id - A_ROW];
         notice[0] = 0;
         if (!wcscmp(selected, name)) selected[0] = 0;
-        else if (protectedName(name)) selected[0] = 0, wcscpy(notice, L"Proses sistem dikunci");
+        else if (protectedName(name)) selected[0] = 0, wcscpy(notice, TR(L"Proses sistem dikunci", L"System process is locked"));
         else wcscpy(selected, name);
     } else if (id == A_KILL && selected[0]) {
         forceQuit(selected);
@@ -830,7 +851,7 @@ static int paintPopup(Cv *c) {
     Flow f = { c, 0 };
     popHits.n = 0;
     if (popModule < 0) return px(40);
-    header(&f, names[popModule]);
+    header(&f, moduleName(popModule));
     body[popModule](&f);
     procTable(&f);
     return f.y + px(12);
@@ -870,8 +891,8 @@ static void segments(Cv *c, int *y, const WCHAR *label, const WCHAR *const *item
 
 static void paintSettings(Cv *c, int w, int h) {
     static const DWORD icons[M_COUNT] = { BLUE, PURPLE, ORANGE, TEAL, GREEN, RED, 0x8E8E93, 0x48484A };
-    static const WCHAR *intervals[] = { L"1 detik", L"2 detik", L"5 detik" };
-    static const WCHAR *trays[] = { L"CPU %", L"Suhu CPU", L"RAM %", L"Suhu GPU" };
+    const WCHAR *intervals[] = { TR(L"1 detik", L"1 sec"), TR(L"2 detik", L"2 sec"), TR(L"5 detik", L"5 sec") };
+    const WCHAR *trays[] = { L"CPU %", TR(L"Suhu CPU", L"CPU temp"), L"RAM %", TR(L"Suhu GPU", L"GPU temp") };
     static const WCHAR glyphs[M_COUNT] = { 0xEEA1, 0xE7F4, 0xEEA0, 0xEDA2, 0xE774, 0xE83F, 0xE9CA, 0xE713 };
     setHits.n = 0;
     setW = w - px(256);
@@ -884,42 +905,116 @@ static void paintSettings(Cv *c, int w, int h) {
         if (active) rrect(c, px(10), y, px(180), px(38), px(7), 0x0A63D1);
         rrect(c, px(20), y + px(8), px(22), px(22), px(6), icons[i]);
         glyph(c, px(20), y + px(8), px(22), 0xFFFFFF, glyphs[i]);
-        text(c, px(52), y, px(136), px(38), 13, FW_NORMAL, active ? 0xFFFFFF : 0x1C1C1E, DT_LEFT, names[i]);
+        text(c, px(52), y, px(136), px(38), 13, FW_NORMAL, active ? 0xFFFFFF : 0x1C1C1E, DT_LEFT, moduleName(i));
         hit(&setHits, px(10), y, px(180), px(38), A_SIDE + i);
     }
-    text(c, px(228), px(16), px(300), px(30), 20, FW_BOLD, 0x1C1C1E, DT_LEFT, names[setModule]);
+    text(c, px(228), px(16), px(300), px(30), 20, FW_BOLD, 0x1C1C1E, DT_LEFT, moduleName(setModule));
     int y = px(62), m = setModule;
 
     if (m == M_GEN) {
-        rrect(c, px(228), y, setW, px(40 * 6), px(10), 0xFFFFFF);
-        toggle(c, &y, L"Tampilkan widget di taskbar", C.bar, A_BAR);
-        toggle(c, &y, L"Mode gelap (popup)", C.dark, A_DARK);
-        toggle(c, &y, L"Jalankan saat Windows mulai", autoStartOn(), A_AUTO);
-        segments(c, &y, L"Interval pembaruan", intervals, 3, C.interval == 1 ? 0 : C.interval == 5 ? 2 : 1,
+        rrect(c, px(228), y, setW, px(40 * 7), px(10), 0xFFFFFF);
+        toggle(c, &y, TR(L"Tampilkan widget di taskbar", L"Show widgets on taskbar"), C.bar, A_BAR);
+        toggle(c, &y, TR(L"Mode gelap (popup)", L"Dark mode (popup)"), C.dark, A_DARK);
+        toggle(c, &y, TR(L"Jalankan saat Windows mulai", L"Start with Windows"), autoStartOn(), A_AUTO);
+        segments(c, &y, TR(L"Interval pembaruan", L"Update interval"), intervals, 3, C.interval == 1 ? 0 : C.interval == 5 ? 2 : 1,
                  A_INTERVAL);
-        segments(c, &y, L"Angka di tray", trays, 4, C.tray, A_TRAY);
-        text(c, px(242), y, px(200), px(40), 13, FW_NORMAL, 0xC8102E, DT_LEFT, L"Keluar dari MiniStats");
+        const WCHAR *langs[] = { L"Indonesia", L"English" };
+        segments(c, &y, L"Bahasa / Language", langs, 2, C.lang, A_LANG);
+        segments(c, &y, TR(L"Angka di tray", L"Tray number"), trays, 4, C.tray, A_TRAY);
+        text(c, px(242), y, px(200), px(40), 13, FW_NORMAL, 0xC8102E, DT_LEFT, TR(L"Keluar dari MiniStats", L"Quit MiniStats"));
         hit(&setHits, px(228), y, setW, px(40), A_QUIT);
         return;
     }
-    int rows = m == M_RAM ? 3 : m == M_CPU || m == M_DISK || m == M_GPU ? 2 : 1;
+    int rows = m == M_RAM || m == M_CPU ? 3 : m == M_DISK || m == M_GPU ? 2 : 1;
     rrect(c, px(228), y, setW, px(40 * rows), px(10), 0xFFFFFF);
-    toggle(c, &y, L"Tampilkan di taskbar", C.show[m], A_SHOW);
-    if (m == M_CPU || m == M_RAM || m == M_DISK) toggle(c, &y, L"Tabel proses di semua popup", C.top, A_TOP);
+    toggle(c, &y, TR(L"Tampilkan di taskbar", L"Show on taskbar"), C.show[m], A_SHOW);
+    if (m == M_CPU || m == M_RAM || m == M_DISK) toggle(c, &y, TR(L"Tabel proses di semua popup", L"Process table in all popups"), C.top, A_TOP);
+    if (m == M_CPU) {
+        toggle(c, &y, TR(L"Suhu core tertinggi di pil CPU", L"Hottest core temperature in CPU pill"), C.coreTemp,
+               A_CORETEMP);
+        text(c, px(228), y + px(8), setW, px(18), 11, FW_NORMAL, 0x5C5C61, DT_LEFT,
+             TR(L"Suhu per core dibaca dari aplikasi Core Temp, yang harus sedang berjalan.",
+                L"Per-core temperature is read from the Core Temp app, which must be running."));
+        text(c, px(228), y + px(26), setW, px(18), 11, FW_NORMAL, 0x5C5C61, DT_LEFT,
+             TR(L"Tanpa itu pil bertuliskan \"CPU\" dan menampilkan sensor laptop (khusus ASUS).",
+                L"Without it the pill says \"CPU\" and shows the laptop sensor (ASUS only)."));
+    }
     if (m == M_RAM) {
-        static const WCHAR *ramModes[] = { L"Persen", L"GB terpakai" };
-        segments(c, &y, L"Angka RAM di taskbar", ramModes, 2, C.ramGb, A_RAMGB);
+        const WCHAR *ramModes[] = { TR(L"Persen", L"Percent"), TR(L"GB terpakai", L"Used GB") };
+        segments(c, &y, TR(L"Angka RAM di taskbar", L"RAM value on taskbar"), ramModes, 2, C.ramGb, A_RAMGB);
     }
     if (m == M_GPU) {
-        toggle(c, &y, L"Beban GPU di taskbar (saat pakai adaptor)", C.gpuLoad, A_GPULOAD);
+        toggle(c, &y, TR(L"Beban GPU di taskbar (saat pakai adaptor)", L"GPU load on taskbar (on AC power)"), C.gpuLoad, A_GPULOAD);
         text(c, px(228), y + px(8), px(504), px(18), 11, FW_NORMAL, 0x5C5C61, DT_LEFT,
-             L"Menambah sekitar 22 MB RAM. Tanpa ini taskbar menampilkan suhu GPU;");
+             TR(L"Menambah sekitar 22 MB RAM. Tanpa ini taskbar menampilkan suhu GPU;", L"Adds about 22 MB of RAM. Without it the taskbar shows GPU temperature;"));
         text(c, px(228), y + px(26), px(504), px(18), 11, FW_NORMAL, 0x5C5C61, DT_LEFT,
-             L"beban GPU (persen) memerlukan opsi ini.");
+             TR(L"beban GPU (persen) memerlukan opsi ini.", L"GPU load (percent) needs this option."));
     }
 }
 
 /* ---------- jendela ---------- */
+
+/* ---------- gambar widget dengan latar tembus pandang ---------- */
+
+/* Cakupan (0..1) sebuah piksel oleh pil berujung bulat. */
+static float pillCover(const RECT *r, int x, int y) {
+    float rad = (r->bottom - r->top) / 2.0f, cy = r->top + rad;
+    float px0 = r->left + rad, px1 = r->right - rad, fx = x + 0.5f, fy = y + 0.5f;
+    float dx = fx < px0 ? px0 - fx : fx > px1 ? fx - px1 : 0, dy = fy - cy;
+    float a = rad - __builtin_sqrtf(dx * dx + dy * dy) + 0.5f;
+    return a < 0 ? 0 : a > 1 ? 1 : a;
+}
+
+/* Hanya pil yang terlihat; sisanya tembus ke taskbar asli (warna dan efeknya tetap utuh). */
+static void barRender(void) {
+    if (!IsWindow(wBar)) return;
+    RECT r;
+    GetClientRect(wBar, &r);
+    int w = r.right, h = r.bottom;
+    if (w <= 0 || h <= 0) w = h = 1;
+    HDC screen = GetDC(NULL);
+    Cv c = { CreateCompatibleDC(screen), NULL };
+    BITMAPINFO bi = { .bmiHeader = { sizeof bi.bmiHeader, w, -h, 1, 32, BI_RGB, 0, 0, 0, 0, 0 } };
+    DWORD *bits = NULL;
+    HBITMAP bm = CreateDIBSection(screen, &bi, DIB_RGB_COLORS, (void **)&bits, NULL, 0);
+    if (bm) {
+        HGDIOBJ old = SelectObject(c.dc, bm);
+        GdipCreateFromHDC(c.dc, &c.g);
+        GdipSetSmoothingMode(c.g, 4);
+        paintBar(&c, w, h);
+        GdipDeleteGraphics(c.g);
+        GdiFlush();
+
+        /* warna sudah bercampur dengan latar; keluarkan latarnya dan isi kanal alfa */
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++) {
+                float a = 0;
+                for (int i = 0; i < 7; i++)
+                    if (x >= widgetRect[i].left && x < widgetRect[i].right) {
+                        RECT pill = { widgetRect[i].left, (h - px(36)) / 2, widgetRect[i].right,
+                                      (h - px(36)) / 2 + px(36) };
+                        a = pillCover(&pill, x, y);
+                        break;
+                    }
+                DWORD v = bits[y * w + x], out = (DWORD)(a * 255 + 0.5f) << 24;
+                for (int s = 0; s < 24; s += 8) {
+                    int ch = (int)((v >> s & 255) - (1 - a) * (barT.bar >> s & 255) + 0.5f);
+                    int max = (int)(a * 255 + 0.5f);
+                    out |= (DWORD)(ch < 0 ? 0 : ch > max ? max : ch) << s;
+                }
+                bits[y * w + x] = out;
+            }
+
+        SIZE size = { w, h };
+        POINT src = { 0, 0 };
+        BLENDFUNCTION blend = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
+        UpdateLayeredWindow(wBar, NULL, NULL, &size, c.dc, &src, 0, &blend, ULW_ALPHA);
+        SelectObject(c.dc, old);
+        DeleteObject(bm);
+    }
+    DeleteDC(c.dc);
+    ReleaseDC(NULL, screen);
+}
 
 static void onPaint(HWND h) {
     PAINTSTRUCT ps;
@@ -932,8 +1027,7 @@ static void onPaint(HWND h) {
     if (h == wPop) rect(&c, 0, 0, r.right, r.bottom, theme().bg);
     GdipCreateFromHDC(c.dc, &c.g);
     GdipSetSmoothingMode(c.g, 4);
-    if (h == wBar) paintBar(&c, r.right, r.bottom);
-    else if (h == wPop) paintPopup(&c);
+    if (h == wPop) paintPopup(&c);
     else if (h == wSet) paintSettings(&c, r.right, r.bottom);
     GdipDeleteGraphics(c.g);
     BitBlt(dc, 0, 0, r.right, r.bottom, c.dc, 0, 0, SRCCOPY);
@@ -959,7 +1053,7 @@ static int measurePopup(void) {
 }
 
 static void redrawAll(void) {
-    if (IsWindowVisible(wBar)) InvalidateRect(wBar, NULL, FALSE);
+    if (IsWindowVisible(wBar)) barRender();
     if (IsWindowVisible(wPop)) InvalidateRect(wPop, NULL, FALSE);
     if (IsWindowVisible(wSet)) InvalidateRect(wSet, NULL, FALSE);
 }
@@ -1042,20 +1136,12 @@ static void openSettings(int m) {
 
 /* ---------- tempel ke taskbar ---------- */
 
-/* Ambil warna taskbar tepat di kiri widget; kalau tertutup jendela lain, warna lama dipakai. */
-static void barColors(HWND tray, POINT sample) {
-    static int light = -1;
+/* Warna teks dan pil mengikuti tema taskbar (terang atau gelap). */
+static void barColors(void) {
     DWORD v = 1, n = sizeof v;
     RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
                  L"SystemUsesLightTheme", RRF_RT_REG_DWORD, NULL, &v, &n);
-    DWORD bg = barT.bar;
-    if ((int)v != light) light = (int)v, bg = light ? 0xF3F3F3 : 0x1C1C1C;
-    if (GetAncestor(WindowFromPoint(sample), GA_ROOT) == tray) {
-        HDC screen = GetDC(NULL);
-        COLORREF p = GetPixel(screen, sample.x, sample.y);
-        ReleaseDC(NULL, screen);
-        if (p != CLR_INVALID) bg = GetRValue(p) << 16 | GetGValue(p) << 8 | GetBValue(p);
-    }
+    DWORD bg = v ? 0xF3F3F3 : 0x1C1C1C;
     int lum = ((bg >> 16 & 255) * 3 + (bg >> 8 & 255) * 6 + (bg & 255)) / 10;
     barT.bar = bg;
     barT.barFg = lum > 128 ? 0x1C1C1E : 0xF5F5F7;
@@ -1076,7 +1162,6 @@ static void barApply(void) {
         wBar = CreateWindowExW(WS_EX_LAYERED | WS_EX_NOPARENTNOTIFY, APP, L"MiniStats bar",
                                WS_CHILD | WS_CLIPSIBLINGS, 0, 0, 0, 0, tray, NULL, hInst, NULL);
         if (!wBar) return;
-        SetLayeredWindowAttributes(wBar, 0, 255, LWA_ALPHA);
     }
     RECT bar, note = { 0 };
     GetWindowRect(tray, &bar);
@@ -1102,11 +1187,11 @@ static void barApply(void) {
     DeleteDC(c.dc);
     ReleaseDC(NULL, screen);
 
-    barColors(tray, (POINT){ right - w - px(3), bar.top + h / 2 });
+    barColors();
     POINT at = { right - w, bar.top + edge };
     ScreenToClient(tray, &at);
     SetWindowPos(wBar, HWND_TOP, at.x, at.y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-    InvalidateRect(wBar, NULL, FALSE);
+    barRender();
 }
 
 /* ---------- tray ---------- */
@@ -1167,10 +1252,10 @@ static void regSet(const WCHAR *name, int v) {
 
 static void menu(void) {
     HMENU m = CreatePopupMenu();
-    AppendMenuW(m, MF_STRING, 1, L"Pengaturan...");
-    AppendMenuW(m, MF_STRING | (C.bar ? MF_CHECKED : 0), 2, L"Widget di taskbar");
+    AppendMenuW(m, MF_STRING, 1, TR(L"Pengaturan...", L"Settings..."));
+    AppendMenuW(m, MF_STRING | (C.bar ? MF_CHECKED : 0), 2, TR(L"Widget di taskbar", L"Taskbar widgets"));
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
-    AppendMenuW(m, MF_STRING, 3, L"Keluar");
+    AppendMenuW(m, MF_STRING, 3, TR(L"Keluar", L"Quit"));
     POINT p;
     GetCursorPos(&p);
     SetForegroundWindow(wMain);
@@ -1196,9 +1281,10 @@ static void config(int save) {
     struct { const WCHAR *name; int *value, def; } items[] = {
         { L"Top", &C.top, 1 },         { L"Dark", &C.dark, 0 },        { L"Bar", &C.bar, 1 },
         { L"GpuLoad", &C.gpuLoad, 0 },  { L"Interval", &C.interval, 2 },
-        { L"Tray", &C.tray, 0 },        { L"RamGB", &C.ramGb, 0 },
+        { L"Tray", &C.tray, 0 },        { L"RamGB", &C.ramGb, 0 },     { L"Lang", &C.lang, 0 },
+        { L"CoreTemp", &C.coreTemp, 0 },
     };
-    for (int i = 0; i < 7; i++) {
+    for (int i = 0; i < 9; i++) {
         if (save) regSet(items[i].name, *items[i].value);
         else *items[i].value = regGet(items[i].name, items[i].def);
     }
@@ -1232,12 +1318,18 @@ static void settingsClick(int id) {
     }
     if (id >= A_SIDE && id < A_SIDE + M_COUNT) setModule = id - A_SIDE;
     else if (id >= A_RAMGB && id < A_RAMGB + 2) C.ramGb = id - A_RAMGB;
+    else if (id >= A_LANG && id < A_LANG + 2) {
+        C.lang = id - A_LANG;
+        notice[0] = 0;
+        SetWindowTextW(wSet, TR(L"Pengaturan MiniStats", L"MiniStats Settings"));
+    }
     else if (id == A_SHOW) C.show[m] = !C.show[m];
     else if (id == A_TOP) C.top = !C.top;
     else if (id == A_DARK) C.dark = !C.dark;
     else if (id == A_AUTO) toggleAutoStart();
     else if (id == A_BAR) C.bar = !C.bar, barChanged = 1;
     else if (id == A_GPULOAD) C.gpuLoad = !C.gpuLoad;
+    else if (id == A_CORETEMP) C.coreTemp = !C.coreTemp;
     else if (id >= A_INTERVAL && id < A_INTERVAL + 3) C.interval = id == A_INTERVAL ? 1 : id == A_INTERVAL + 1 ? 2 : 5;
     else if (id >= A_TRAY && id < A_TRAY + 4) C.tray = id - A_TRAY;
     config(1);
@@ -1387,7 +1479,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
 
     wMain = window(APP, APP, WS_EX_TOOLWINDOW, WS_POPUP, 1, inst);
     wPop = window(APP L".popup", L"MiniStats detail", WS_EX_TOOLWINDOW | WS_EX_TOPMOST, WS_POPUP, 2, inst);
-    wSet = window(APP, L"Pengaturan MiniStats", WS_EX_APPWINDOW, WS_OVERLAPPEDWINDOW, 2, inst);
+    wSet = window(APP, TR(L"Pengaturan MiniStats", L"MiniStats Settings"), WS_EX_APPWINDOW, WS_OVERLAPPEDWINDOW, 2, inst);
     msgTaskbar = RegisterWindowMessageW(L"TaskbarCreated");
 
     sensorsInit();
