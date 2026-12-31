@@ -43,12 +43,12 @@ enum { M_CPU, M_GPU, M_RAM, M_DISK, M_NET, M_BATT, M_SENS, M_GEN, M_COUNT };
 enum {
     A_NONE, A_GEAR, A_TASKMGR,
     A_WIDGET = 100, A_SIDE = 200, A_RAMGB = 300, A_SHOW = 400, A_TOP, A_DARK, A_AUTO, A_BAR, A_GPULOAD,
-    A_INTERVAL = 500, A_TRAY = 600, A_QUIT = 700, A_ROW = 800, A_KILL = 820, A_SORT = 830, A_LANG = 840, A_CORETEMP = 850
+    A_INTERVAL = 500, A_TRAY = 600, A_QUIT = 700, A_ROW = 800, A_KILL = 820, A_SORT = 830, A_LANG = 840, A_CORETEMP = 850, A_CPUWARN = 860, A_RAMWARN = 870, A_WARNCOL = 880
 };
 
 
 static struct {
-    int show[7], top, dark, bar, gpuLoad, interval, tray, ramGb, lang, coreTemp;
+    int show[7], top, dark, bar, gpuLoad, interval, tray, ramGb, lang, coreTemp, cpuWarn, ramWarn, warnColor;
 } C;
 
 /* lang: 0 = Indonesia, 1 = Inggris */
@@ -58,6 +58,15 @@ static const WCHAR *moduleName(int m) {
     const WCHAR *names[M_COUNT] = { L"CPU", L"GPU", L"RAM", L"Disk", TR(L"Jaringan", L"Network"),
                                     TR(L"Baterai", L"Battery"), L"Sensor", TR(L"Umum", L"General") };
     return names[m];
+}
+
+static const int warnLevels[5] = { 0, 60, 75, 85, 90 }; /* 0 = mati */
+
+/* Warna peringatan bila CPU/RAM mencapai batasnya; 0 bila belum. */
+static DWORD warnFor(int m) {
+    static const DWORD colors[3] = { 0xFF2D2D, 0xFF9F0A, 0xAF52DE };
+    int limit = m == M_CPU ? warnLevels[C.cpuWarn] : m == M_RAM ? warnLevels[C.ramWarn] : 0;
+    return limit && (m == M_CPU ? S.cpu : S.ram) >= limit ? colors[C.warnColor] : 0;
 }
 
 static HWND wMain, wBar, wPop, wSet;
@@ -347,6 +356,7 @@ static int widget(Cv *c, int m, int right, int h, int active) {
     if (pct >= 0) {
         int rx = x + px(3), ry = y + (ph - rd) / 2;
         DWORD color = m == M_BATT && S.batt <= 20 && !S.ac ? RED : neon;
+        if (warnFor(m)) color = warnFor(m);
         arc(c, rx, ry, rd, px(4), pct, mix(face, t.barFg, 11), color);
         text(c, rx, ry, rd, rd, 10, FW_SEMIBOLD, t.barFg, DT_CENTER, in);
     }
@@ -798,7 +808,8 @@ static void procTable(Flow *f) {
         rrect(c, bx, f->y + px(21), bw, px(3), px(2), t.track);
         if (row[i] && max > 0 && procValue(row[i], sortCol) > 0) {
             int fill = (int)(bw * procValue(row[i], sortCol) / max);
-            rrect(c, bx, f->y + px(21), fill < px(3) ? px(3) : fill, px(3), px(2), 0x2FD80F);
+            rrect(c, bx, f->y + px(21), fill < px(3) ? px(3) : fill, px(3), px(2),
+                  sortCol < 2 && warnFor(sortCol ? M_RAM : M_CPU) ? warnFor(sortCol ? M_RAM : M_CPU) : 0x2FD80F);
         }
         hit(&popHits, IX - px(4), f->y, IW + px(8), px(26), A_ROW + i);
     }
@@ -877,7 +888,7 @@ static void toggle(Cv *c, int *y, const WCHAR *label, int on, int id) {
 }
 
 static void segments(Cv *c, int *y, const WCHAR *label, const WCHAR *const *items, int n, int current, int id) {
-    int x = px(228), w = setW, sw = px(76), total = sw * n, sx = x + w - px(14) - total;
+    int x = px(228), w = setW, sw = px(n > 4 ? 56 : 76), total = sw * n, sx = x + w - px(14) - total;
     text(c, x + px(14), *y, w - total - px(30), px(40), 13, FW_NORMAL, 0x1C1C1E, DT_LEFT, label);
     rrect(c, sx, *y + px(7), total, px(26), px(7), 0xE8E8ED);
     for (int i = 0; i < n; i++) {
@@ -887,6 +898,17 @@ static void segments(Cv *c, int *y, const WCHAR *label, const WCHAR *const *item
         hit(&setHits, sx + i * sw, *y, sw, px(40), id + i);
     }
     *y += px(40);
+}
+
+static void warnRows(Cv *c, int *y, int m) {
+    const WCHAR *levels[5] = { TR(L"Mati", L"Off"), L"60%", L"75%", L"85%", L"90%" };
+    const WCHAR *colors[3] = { TR(L"Merah", L"Red"), TR(L"Oranye", L"Orange"), TR(L"Ungu", L"Purple") };
+    if (m == M_CPU)
+        segments(c, y, TR(L"Peringatan CPU mulai", L"CPU warning at"), levels, 5, C.cpuWarn, A_CPUWARN);
+    else
+        segments(c, y, TR(L"Peringatan RAM mulai", L"RAM warning at"), levels, 5, C.ramWarn, A_RAMWARN);
+    segments(c, y, TR(L"Warna peringatan (CPU dan RAM)", L"Warning color (CPU and RAM)"), colors, 3, C.warnColor,
+             A_WARNCOL);
 }
 
 static void paintSettings(Cv *c, int w, int h) {
@@ -925,13 +947,14 @@ static void paintSettings(Cv *c, int w, int h) {
         hit(&setHits, px(228), y, setW, px(40), A_QUIT);
         return;
     }
-    int rows = m == M_RAM || m == M_CPU ? 3 : m == M_DISK || m == M_GPU ? 2 : 1;
+    int rows = m == M_RAM || m == M_CPU ? 5 : m == M_DISK || m == M_GPU ? 2 : 1;
     rrect(c, px(228), y, setW, px(40 * rows), px(10), 0xFFFFFF);
     toggle(c, &y, TR(L"Tampilkan di taskbar", L"Show on taskbar"), C.show[m], A_SHOW);
     if (m == M_CPU || m == M_RAM || m == M_DISK) toggle(c, &y, TR(L"Tabel proses di semua popup", L"Process table in all popups"), C.top, A_TOP);
     if (m == M_CPU) {
         toggle(c, &y, TR(L"Suhu core tertinggi di pil CPU", L"Hottest core temperature in CPU pill"), C.coreTemp,
                A_CORETEMP);
+        warnRows(c, &y, m);
         text(c, px(228), y + px(8), setW, px(18), 11, FW_NORMAL, 0x5C5C61, DT_LEFT,
              TR(L"Suhu per core dibaca dari aplikasi Core Temp, yang harus sedang berjalan.",
                 L"Per-core temperature is read from the Core Temp app, which must be running."));
@@ -942,6 +965,7 @@ static void paintSettings(Cv *c, int w, int h) {
     if (m == M_RAM) {
         const WCHAR *ramModes[] = { TR(L"Persen", L"Percent"), TR(L"GB terpakai", L"Used GB") };
         segments(c, &y, TR(L"Angka RAM di taskbar", L"RAM value on taskbar"), ramModes, 2, C.ramGb, A_RAMGB);
+        warnRows(c, &y, m);
     }
     if (m == M_GPU) {
         toggle(c, &y, TR(L"Beban GPU di taskbar (saat pakai adaptor)", L"GPU load on taskbar (on AC power)"), C.gpuLoad, A_GPULOAD);
@@ -1283,8 +1307,9 @@ static void config(int save) {
         { L"GpuLoad", &C.gpuLoad, 0 },  { L"Interval", &C.interval, 2 },
         { L"Tray", &C.tray, 0 },        { L"RamGB", &C.ramGb, 0 },     { L"Lang", &C.lang, 0 },
         { L"CoreTemp", &C.coreTemp, 0 },
+        { L"CpuWarn", &C.cpuWarn, 2 },  { L"RamWarn", &C.ramWarn, 2 }, { L"WarnColor", &C.warnColor, 0 },
     };
-    for (int i = 0; i < 9; i++) {
+    for (int i = 0; i < 12; i++) {
         if (save) regSet(items[i].name, *items[i].value);
         else *items[i].value = regGet(items[i].name, items[i].def);
     }
@@ -1296,6 +1321,9 @@ static void config(int save) {
     }
     if (C.interval != 1 && C.interval != 5) C.interval = 2;
     if (C.tray < 0 || C.tray > 3) C.tray = 0;
+    if (C.cpuWarn < 0 || C.cpuWarn > 4) C.cpuWarn = 2;
+    if (C.ramWarn < 0 || C.ramWarn > 4) C.ramWarn = 2;
+    if (C.warnColor < 0 || C.warnColor > 2) C.warnColor = 0;
 }
 
 static void toggleAutoStart(void) {
@@ -1330,6 +1358,9 @@ static void settingsClick(int id) {
     else if (id == A_BAR) C.bar = !C.bar, barChanged = 1;
     else if (id == A_GPULOAD) C.gpuLoad = !C.gpuLoad;
     else if (id == A_CORETEMP) C.coreTemp = !C.coreTemp;
+    else if (id >= A_CPUWARN && id < A_CPUWARN + 5) C.cpuWarn = id - A_CPUWARN;
+    else if (id >= A_RAMWARN && id < A_RAMWARN + 5) C.ramWarn = id - A_RAMWARN;
+    else if (id >= A_WARNCOL && id < A_WARNCOL + 3) C.warnColor = id - A_WARNCOL;
     else if (id >= A_INTERVAL && id < A_INTERVAL + 3) C.interval = id == A_INTERVAL ? 1 : id == A_INTERVAL + 1 ? 2 : 5;
     else if (id >= A_TRAY && id < A_TRAY + 4) C.tray = id - A_TRAY;
     config(1);

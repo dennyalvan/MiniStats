@@ -15,7 +15,7 @@ Jalankan `MiniStats.exe` dari Explorer. Tidak perlu instalasi dan tidak perlu ha
   **Force quit** untuk mematikan semua proses bernama sama (data yang belum disimpan hilang).
   Proses inti Windows dikunci.
 - **Ikon tray**: klik kiri membuka popup CPU, klik kanan untuk menu.
-- **Pengaturan**: modul yang tampil, angka RAM (persen atau GB terpakai, di halaman RAM), mode gelap
+- **Pengaturan**: modul yang tampil, angka RAM (persen atau GB terpakai, di halaman RAM), batas dan warna peringatan CPU/RAM (di halaman CPU dan RAM), mode gelap
   popup, jalankan saat Windows mulai, interval, dan bahasa (Indonesia atau Inggris, di halaman Umum). Warna widget mengikuti taskbar. Huruf memakai Segoe UI Variable Display.
 
 Windows 11 tidak punya API resmi untuk widget di taskbar, jadi widget ditempel sebagai jendela anak
