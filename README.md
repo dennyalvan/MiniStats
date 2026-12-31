@@ -1,0 +1,43 @@
+# MiniStats
+
+Monitor sistem ringan untuk Windows 10/11, ditulis dengan C (Win32 murni). Terinspirasi dari
+[exelban/stats](https://github.com/exelban/stats) untuk macOS.
+
+## Pakai
+
+Jalankan `MiniStats.exe` dari Explorer. Tidak perlu instalasi dan tidak perlu hak admin.
+
+- **Widget di taskbar** (di kiri area tray): klik untuk membuka popup modul, klik kanan untuk menu.
+  Kalau ikon aplikasi makin banyak, widget paling kiri disembunyikan dulu agar tidak menimpa ikon.
+- **Popup**: ikon roda gigi membuka pengaturan modul; klik di luar atau Esc menutup.
+- **Tabel 10 proses** (di semua popup): kolom CPU, RAM dan I/O, klik judul kolom untuk mengurutkan.
+  Urutan terkunci selama kursor di atas tabel atau ada baris dipilih. Pilih baris lalu klik
+  **Force quit** untuk mematikan semua proses bernama sama (data yang belum disimpan hilang).
+  Proses inti Windows dikunci.
+- **Ikon tray**: klik kiri membuka popup CPU, klik kanan untuk menu.
+- **Pengaturan**: modul yang tampil, angka RAM (persen atau GB terpakai, di halaman RAM), mode gelap
+  popup, jalankan saat Windows mulai dan interval. Warna widget mengikuti taskbar. Huruf memakai Segoe UI Variable Display.
+
+Windows 11 tidak punya API resmi untuk widget di taskbar, jadi widget ditempel sebagai jendela anak
+di taskbar utama. Pembaruan Windows bisa mengubah cara ini.
+
+Menghapus: matikan "Jalankan saat Windows mulai", keluar, hapus exe. Pengaturan tersimpan di
+registry `HKCU\Software\MiniStats`.
+## Sumber data
+
+| Data | Sumber |
+|---|---|
+| CPU total dan per core | `NtQuerySystemInformation` |
+| Suhu CPU, kipas, suhu GPU di bar | driver `ATKACPI` (hanya laptop ASUS, perintah baca saja) |
+| Beban, VRAM, daya GPU | `nvml.dll` (NVIDIA), di proses pembantu saat popup terbuka |
+| RAM, disk, jaringan, baterai | API Windows standar |
+
+Di PC selain ASUS, suhu CPU dan kipas tidak ditampilkan.
+
+## Build
+
+```powershell
+.\build.ps1
+```
+
+Butuh [w64devkit](https://github.com/skeeto/w64devkit): `gcc` di PATH, atau folder `..\toolchain\w64devkit`.
