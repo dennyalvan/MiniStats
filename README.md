@@ -12,7 +12,7 @@ Jalankan `MiniStats.exe` dari Explorer. Tidak perlu instalasi dan tidak perlu ha
 - **Popup**: ikon roda gigi membuka pengaturan modul; klik di luar atau Esc menutup.
 - **Tabel 10 proses** (di semua popup): kolom CPU, RAM dan I/O, klik judul kolom untuk mengurutkan.
   Urutan terkunci selama kursor di atas tabel atau ada baris dipilih. Pilih baris lalu klik
-  **Force quit** untuk mematikan semua proses bernama sama (data yang belum disimpan hilang).
+  **Force quit** untuk mematikan semua proses bernama sama beserta seluruh sub-prosesnya sekaligus (data yang belum disimpan hilang).
   Proses inti Windows dikunci.
 - **Ikon tray**: klik kiri membuka popup CPU, klik kanan untuk menu.
 - **Pengaturan**: modul yang tampil, angka RAM (persen atau GB terpakai, di halaman RAM), batas dan warna peringatan CPU/RAM (di halaman CPU dan RAM), mode gelap
@@ -42,3 +42,13 @@ Di PC selain ASUS, suhu CPU dan kipas tidak ditampilkan.
 ```
 
 Butuh [w64devkit](https://github.com/skeeto/w64devkit): `gcc` di PATH, atau folder `..\toolchain\w64devkit`.
+
+## Hak administrator
+
+MiniStats selalu berjalan sebagai administrator, sehingga Force quit juga bisa mematikan layanan dan proses
+admin (proses inti Windows tetap dikunci). Pasang atau perbarui dengan:
+
+    powershell -ExecutionPolicy Bypass -File .\install.ps1
+
+Skrip ini membangun, menyalin ke `C:\Program Files\MiniStats`, mendaftarkan autostart di Task Scheduler,
+lalu menjalankan ulang. Windows meminta persetujuan UAC sekali.

@@ -689,28 +689,77 @@ static int protectedName(const WCHAR *n) {
     return 0;
 }
 
-/* Mematikan semua proses bernama sama milik sesi pengguna ini. */
+#define MAXKILL 2048
+typedef struct { DWORD pid; HANDLE h; ULONGLONG born; } Victim;
+
+static ULONGLONG bornAt(HANDLE p) {
+    FILETIME c, x, k, u;
+    if (!GetProcessTimes(p, &c, &x, &k, &u)) return 0;
+    return (ULONGLONG)c.dwHighDateTime << 32 | c.dwLowDateTime;
+}
+
+/* Mematikan semua proses bernama sama (semua sesi) beserta seluruh turunannya.
+   Semuanya dibekukan dulu supaya tidak ada yang sempat melahirkan proses baru, diulang sampai
+   tidak ada anggota baru, baru dimatikan sekaligus. */
 static void forceQuit(const WCHAR *name) {
-    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    if (snap == INVALID_HANDLE_VALUE) return;
-    DWORD mine = 0, session = 0;
-    ProcessIdToSessionId(GetCurrentProcessId(), &mine);
-    int done = 0, failed = 0;
-    PROCESSENTRY32W e = { .dwSize = sizeof e };
-    for (BOOL ok = Process32FirstW(snap, &e); ok; ok = Process32NextW(snap, &e)) {
-        if (wcsncmp(e.szExeFile, name, 39) || protectedName(e.szExeFile)) continue;
-        if (!ProcessIdToSessionId(e.th32ProcessID, &session) || session != mine) {
-            failed++;
-            continue;
+    typedef LONG (NTAPI *ProcFn)(HANDLE);
+    HMODULE nt = GetModuleHandleW(L"ntdll.dll");
+    ProcFn suspend = (ProcFn)(void *)GetProcAddress(nt, "NtSuspendProcess");
+    ProcFn resume = (ProcFn)(void *)GetProcAddress(nt, "NtResumeProcess");
+    Victim *v = calloc(MAXKILL, sizeof *v);
+    DWORD *skip = calloc(MAXKILL, sizeof *skip);
+    int n = 0, nSkip = 0, done = 0, failed = 0, grew = 1;
+    if (!v || !skip) grew = 0;
+
+    for (int pass = 0; grew && pass < 16; pass++) {
+        HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if (snap == INVALID_HANDLE_VALUE) break;
+        grew = 0;
+        PROCESSENTRY32W e = { .dwSize = sizeof e };
+        for (BOOL ok = Process32FirstW(snap, &e); ok; ok = Process32NextW(snap, &e)) {
+            DWORD pid = e.th32ProcessID;
+            if (protectedName(e.szExeFile)) continue;
+            int known = 0, parent = -1;
+            for (int i = 0; i < n; i++) {
+                if (v[i].pid == pid) known = 1;
+                if (v[i].pid == e.th32ParentProcessID) parent = i;
+            }
+            for (int i = 0; i < nSkip; i++)
+                if (skip[i] == pid) known = 1;
+            int same = !wcsncmp(e.szExeFile, name, 39);
+            if (known || (!same && parent < 0) || n >= MAXKILL) continue;
+
+            HANDLE p = NULL;
+            BOOL critical = FALSE;
+            p = OpenProcess(PROCESS_TERMINATE | PROCESS_SUSPEND_RESUME | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+            /* Nomor induk bisa bekas pakai: turunan asli tidak mungkin lahir sebelum induknya. */
+            if (p && !same && bornAt(p) < v[parent].born) {
+                CloseHandle(p);
+                continue;
+            }
+            if (!p || !IsProcessCritical(p, &critical) || critical) {
+                if (p) CloseHandle(p);
+                if (nSkip < MAXKILL) skip[nSkip++] = pid;
+                failed++;
+                continue;
+            }
+            if (suspend) suspend(p);
+            v[n++] = (Victim){ pid, p, bornAt(p) };
+            grew = 1;
         }
-        HANDLE p = OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, e.th32ProcessID);
-        BOOL critical = FALSE;
-        if (p && IsProcessCritical(p, &critical) && !critical && TerminateProcess(p, 1)) done++;
-        else failed++;
-        if (p) CloseHandle(p);
+        CloseHandle(snap);
     }
-    CloseHandle(snap);
-    if (!done && failed) wcscpy(notice, TR(L"Gagal: perlu hak admin", L"Failed: admin rights needed"));
+    for (int i = 0; i < n; i++) {
+        if (TerminateProcess(v[i].h, 1)) done++;
+        else {
+            failed++;
+            if (resume) resume(v[i].h);
+        }
+    }
+    for (int i = 0; i < n; i++) CloseHandle(v[i].h);
+    free(v);
+    free(skip);
+    if (!done && failed) wcscpy(notice, TR(L"Gagal: proses dilindungi Windows", L"Failed: protected by Windows"));
     else if (failed) swprintf(notice, 64, TR(L"%d dimatikan, %d gagal", L"%d ended, %d failed"), done, failed);
     else swprintf(notice, 64, TR(L"%d proses dimatikan", L"%d processes ended"), done);
 }
@@ -871,9 +920,11 @@ static int paintPopup(Cv *c) {
 /* ---------- pengaturan ---------- */
 
 static int autoStartOn(void) {
-    return RegGetValueW(HKEY_CURRENT_USER, RUNKEY, APP, RRF_RT_REG_SZ, NULL, NULL, NULL) == 0;
+    WCHAR path[MAX_PATH];
+    GetSystemDirectoryW(path, MAX_PATH);
+    wcscat(path, L"\\Tasks\\MiniStats");
+    return GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES;
 }
-
 static int setW; /* lebar isi pengaturan, mengikuti ukuran jendela */
 
 static void toggle(Cv *c, int *y, const WCHAR *label, int on, int id) {
@@ -1326,17 +1377,64 @@ static void config(int save) {
     if (C.warnColor < 0 || C.warnColor > 2) C.warnColor = 0;
 }
 
-static void toggleAutoStart(void) {
-    if (autoStartOn()) {
-        RegDeleteKeyValueW(HKEY_CURRENT_USER, RUNKEY, APP);
-        return;
-    }
-    WCHAR path[MAX_PATH], quoted[MAX_PATH + 2];
-    GetModuleFileNameW(NULL, path, MAX_PATH);
-    swprintf(quoted, MAX_PATH + 2, L"\"%ls\"", path);
-    RegSetKeyValueW(HKEY_CURRENT_USER, RUNKEY, APP, REG_SZ, quoted, (DWORD)(wcslen(quoted) + 1) * sizeof(WCHAR));
+static void schtasks(const WCHAR *args) {
+    WCHAR sys[MAX_PATH], cmd[MAX_PATH * 3];
+    GetSystemDirectoryW(sys, MAX_PATH);
+    swprintf(cmd, MAX_PATH * 3, L"\"%ls\\schtasks.exe\" %ls", sys, args);
+    STARTUPINFOW si = { sizeof si };
+    PROCESS_INFORMATION pi;
+    if (!CreateProcessW(NULL, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) return;
+    WaitForSingleObject(pi.hProcess, 10000);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
 }
 
+/* Tugas "saat masuk Windows, hak tertinggi" supaya start otomatis tanpa dialog UAC.
+   Pengaturan bawaan schtasks (mati saat baterai, batas 72 jam) sengaja dimatikan. */
+static void setAutoStart(int on) {
+    RegDeleteKeyValueW(HKEY_CURRENT_USER, RUNKEY, APP); /* cara lama */
+    if (!on) {
+        schtasks(L"/Delete /TN MiniStats /F");
+        return;
+    }
+    WCHAR exe[MAX_PATH], xml[MAX_PATH + 8], user[256], domain[256], doc[4096], args[MAX_PATH + 64];
+    GetModuleFileNameW(NULL, exe, MAX_PATH);
+    if (!GetEnvironmentVariableW(L"USERNAME", user, 256) || !GetEnvironmentVariableW(L"USERDOMAIN", domain, 256))
+        return;
+    int n = swprintf(doc, 4096,
+        L"\xFEFF<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n"
+        L"<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">"
+        L"<Triggers><LogonTrigger><UserId>%ls\\%ls</UserId></LogonTrigger></Triggers>"
+        L"<Principals><Principal><UserId>%ls\\%ls</UserId><LogonType>InteractiveToken</LogonType>"
+        L"<RunLevel>HighestAvailable</RunLevel></Principal></Principals>"
+        L"<Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>"
+        L"<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>"
+        L"<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>"
+        L"<ExecutionTimeLimit>PT0S</ExecutionTimeLimit><Priority>5</Priority></Settings>"
+        L"<Actions><Exec><Command>\"%ls\"</Command></Exec></Actions></Task>",
+        domain, user, domain, user, exe);
+    swprintf(xml, MAX_PATH + 8, L"%ls.xml", exe);
+    HANDLE f = CreateFileW(xml, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    if (n <= 0 || f == INVALID_HANDLE_VALUE) return;
+    DWORD written;
+    WriteFile(f, doc, n * sizeof(WCHAR), &written, NULL);
+    CloseHandle(f);
+    swprintf(args, MAX_PATH + 64, L"/Create /TN MiniStats /XML \"%ls\" /F", xml);
+    schtasks(args);
+    DeleteFileW(xml);
+}
+
+/* Agar Force quit bisa membuka proses milik layanan dan pengguna lain. */
+static void enableDebugPrivilege(void) {
+    HANDLE token;
+    TOKEN_PRIVILEGES tp = { .PrivilegeCount = 1 };
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &token)) return;
+    if (LookupPrivilegeValueW(NULL, L"SeDebugPrivilege", &tp.Privileges[0].Luid)) {
+        tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+        AdjustTokenPrivileges(token, FALSE, &tp, 0, NULL, NULL);
+    }
+    CloseHandle(token);
+}
 static void settingsClick(int id) {
     int m = setModule, barChanged = 0;
     if (id == A_NONE) return;
@@ -1354,7 +1452,7 @@ static void settingsClick(int id) {
     else if (id == A_SHOW) C.show[m] = !C.show[m];
     else if (id == A_TOP) C.top = !C.top;
     else if (id == A_DARK) C.dark = !C.dark;
-    else if (id == A_AUTO) toggleAutoStart();
+    else if (id == A_AUTO) setAutoStart(!autoStartOn());
     else if (id == A_BAR) C.bar = !C.bar, barChanged = 1;
     else if (id == A_GPULOAD) C.gpuLoad = !C.gpuLoad;
     else if (id == A_CORETEMP) C.coreTemp = !C.coreTemp;
@@ -1488,6 +1586,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
     (void)prev;
     (void)show;
     if (!wcsncmp(cmd, L"--gpu ", 6)) return gpuHelper(wcstoul(cmd + 6, NULL, 10));
+    if (!wcsncmp(cmd, L"--autostart", 11)) { /* dipakai install.ps1 */
+        setAutoStart(1);
+        return !autoStartOn();
+    }
     CreateMutexW(NULL, TRUE, L"Local\\MiniStats.single");
     if (GetLastError() == ERROR_ALREADY_EXISTS) return 0;
     dpi = GetDpiForSystem();
@@ -1512,6 +1614,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
     wPop = window(APP L".popup", L"MiniStats detail", WS_EX_TOOLWINDOW | WS_EX_TOPMOST, WS_POPUP, 2, inst);
     wSet = window(APP, TR(L"Pengaturan MiniStats", L"MiniStats Settings"), WS_EX_APPWINDOW, WS_OVERLAPPEDWINDOW, 2, inst);
     msgTaskbar = RegisterWindowMessageW(L"TaskbarCreated");
+    /* Explorer berjalan tanpa hak admin: izinkan pesannya masuk (tray dan taskbar dibuat ulang). */
+    ChangeWindowMessageFilterEx(wMain, msgTaskbar, MSGFLT_ALLOW, NULL);
+    ChangeWindowMessageFilterEx(wMain, WM_TRAY, MSGFLT_ALLOW, NULL);
+    enableDebugPrivilege();
+    if (RegGetValueW(HKEY_CURRENT_USER, RUNKEY, APP, RRF_RT_REG_SZ, NULL, NULL, NULL) == 0) setAutoStart(1);
 
     sensorsInit();
     sensorsSample(0);
