@@ -33,7 +33,7 @@ registry `HKCU\Software\MiniStats`.
 | Suhu core tertinggi (opsional, pil CPU) | memori bersama [Core Temp](https://www.alcpu.com/CoreTemp/), harus berjalan |
 | RAM, disk, jaringan, baterai | API Windows standar |
 
-Di PC selain ASUS, suhu CPU dan kipas tidak ditampilkan.
+Di PC selain ASUS, suhu CPU diambil dari Core Temp (harus berjalan); kipas tidak ditampilkan.
 
 ## Build
 

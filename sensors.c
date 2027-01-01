@@ -569,6 +569,7 @@ void sensorsSample(int wantGpu) {
     last = now;
     readCpu();
     readAsus();
+    if (S.cpuTemp == NA) S.cpuTemp = sensorsCoreMax(); /* PC non-ASUS: pakai Core Temp bila berjalan */
     readRam();
     readDisk(secs);
     readNet(secs);
