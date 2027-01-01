@@ -5,6 +5,7 @@
 #include <winioctl.h>
 #include <powrprof.h>
 #include <psapi.h>
+#include <tlhelp32.h>
 #include <setupapi.h>
 #include <cfgmgr32.h>
 #include <pdh.h>
@@ -561,6 +562,33 @@ static void push(float *h, double v) {
     h[HIST - 1] = (float)v;
 }
 
+/* Jalankan Core Temp bila terpasang tapi belum berjalan (MiniStats sudah admin, jadi tanpa UAC).
+ * Hanya dari Program Files, yang tidak bisa ditimpa program biasa. */
+static void startCoreTemp(ULONGLONG now) {
+    static ULONGLONG next;
+    if (!next) next = now + 15000; /* beri waktu autostart Core Temp sendiri saat login */
+    if (now < next) return;
+    next = now + 60000;
+    WCHAR dir[MAX_PATH], exe[MAX_PATH];
+    if (!GetEnvironmentVariableW(L"ProgramW6432", dir, MAX_PATH)) return;
+    swprintf(exe, MAX_PATH, L"%ls\\Core Temp\\Core Temp.exe", dir);
+    if (GetFileAttributesW(exe) == INVALID_FILE_ATTRIBUTES) return;
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return;
+    PROCESSENTRY32W e = { .dwSize = sizeof e };
+    int running = 0;
+    for (BOOL ok = Process32FirstW(snap, &e); ok && !running; ok = Process32NextW(snap, &e))
+        running = !lstrcmpiW(e.szExeFile, L"Core Temp.exe");
+    CloseHandle(snap);
+    if (running) return;
+    STARTUPINFOW si = { .cb = sizeof si, .dwFlags = STARTF_USESHOWWINDOW, .wShowWindow = SW_SHOWMINNOACTIVE };
+    PROCESS_INFORMATION pi;
+    if (CreateProcessW(exe, NULL, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
+}
+
 void sensorsSample(int wantGpu) {
     static ULONGLONG last;
     ULONGLONG now = GetTickCount64();
@@ -569,7 +597,10 @@ void sensorsSample(int wantGpu) {
     last = now;
     readCpu();
     readAsus();
-    if (S.cpuTemp == NA) S.cpuTemp = sensorsCoreMax(); /* PC non-ASUS: pakai Core Temp bila berjalan */
+    if (S.cpuTemp == NA) { /* PC non-ASUS: pakai Core Temp */
+        S.cpuTemp = sensorsCoreMax();
+        if (S.cpuTemp == NA) startCoreTemp(now);
+    }
     readRam();
     readDisk(secs);
     readNet(secs);

@@ -1,3 +1,4 @@
 *.exe
+!/MiniStats.exe
 *.res
 v1/
