@@ -51,8 +51,8 @@ void sensorsGpu(int wantGpu);
 void sensorsDetail(void);
 void sensorsBatteryInfo(void);
 int sensorsProcs(const Proc **out);
-/* Suhu core tertinggi (C) dari Core Temp yang sedang berjalan; NA bila tidak ada. */
-int sensorsCoreMax(void);
+/* Suhu CCD terpanas (C) pada AMD Ryzen; NA bila tidak terbaca. */
+int sensorsCcdMax(void);
 void sensorsTopFree(void);
 void sensorsShutdown(void);
 int gpuHelper(DWORD parentPid);

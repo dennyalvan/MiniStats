@@ -336,8 +336,8 @@ static int widget(Cv *c, int m, int right, int h, int active) {
         pct = v;
         tw = textWidth(c, 11, FW_SEMIBOLD, a) + px(2);
         if (m == M_CPU && C.coreTemp) {
-            int core = sensorsCoreMax(), temp = core != NA ? core : S.cpuTemp;
-            if (core != NA) wcscpy(a, L"Core"); /* "CPU" = sensor laptop, bukan per core */
+            int ccd = sensorsCcdMax(), temp = ccd != NA ? ccd : S.cpuTemp;
+            if (ccd != NA) wcscpy(a, L"CCD"); /* "CPU" = suhu CPU keseluruhan */
             if (temp != NA) swprintf(b, 32, L"%d\x00B0""C", temp);
             else wcscpy(b, L"-");
             tw = px(32);
@@ -1003,15 +1003,15 @@ static void paintSettings(Cv *c, int w, int h) {
     toggle(c, &y, TR(L"Tampilkan di taskbar", L"Show on taskbar"), C.show[m], A_SHOW);
     if (m == M_CPU || m == M_RAM || m == M_DISK) toggle(c, &y, TR(L"Tabel proses di semua popup", L"Process table in all popups"), C.top, A_TOP);
     if (m == M_CPU) {
-        toggle(c, &y, TR(L"Suhu core tertinggi di pil CPU", L"Hottest core temperature in CPU pill"), C.coreTemp,
+        toggle(c, &y, TR(L"Suhu di pil CPU", L"Temperature in CPU pill"), C.coreTemp,
                A_CORETEMP);
         warnRows(c, &y, m);
         text(c, px(228), y + px(8), setW, px(18), 11, FW_NORMAL, 0x5C5C61, DT_LEFT,
-             TR(L"Suhu per core dibaca dari aplikasi Core Temp, yang harus sedang berjalan.",
-                L"Per-core temperature is read from the Core Temp app, which must be running."));
+             TR(L"Di AMD Ryzen tampil suhu CCD terpanas, dibaca lewat driver PawnIO.",
+                L"On AMD Ryzen it shows the hottest CCD, read through the PawnIO driver."));
         text(c, px(228), y + px(26), setW, px(18), 11, FW_NORMAL, 0x5C5C61, DT_LEFT,
-             TR(L"Tanpa itu pil bertuliskan \"CPU\" dan menampilkan sensor laptop (khusus ASUS).",
-                L"Without it the pill says \"CPU\" and shows the laptop sensor (ASUS only)."));
+             TR(L"Selain itu pil bertuliskan \"CPU\" dan menampilkan sensor laptop ASUS.",
+                L"Otherwise the pill says \"CPU\" and shows the ASUS laptop sensor."));
     }
     if (m == M_RAM) {
         const WCHAR *ramModes[] = { TR(L"Persen", L"Percent"), TR(L"GB terpakai", L"Used GB") };

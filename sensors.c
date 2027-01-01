@@ -5,7 +5,7 @@
 #include <winioctl.h>
 #include <powrprof.h>
 #include <psapi.h>
-#include <tlhelp32.h>
+#include <cpuid.h>
 #include <setupapi.h>
 #include <cfgmgr32.h>
 #include <pdh.h>
@@ -510,30 +510,80 @@ static void readProcesses(void) {
     free(buf);
 }
 
-/* Windows tidak memberi suhu per core tanpa driver, jadi dibaca dari memori bersama Core Temp. */
-int sensorsCoreMax(void) {
-    typedef struct {
-        unsigned load[256], tjMax[128], cores, cpus;
-        float temp[256], vid, speed, fsb, multiplier;
-        char name[100];
-        unsigned char fahrenheit, deltaToTjMax;
-    } CoreTemp;
-    HANDLE map = OpenFileMappingW(FILE_MAP_READ, FALSE, L"CoreTempMappingObjectEx");
-    if (!map) return NA;
-    int best = NA;
-    const CoreTemp *d = MapViewOfFile(map, FILE_MAP_READ, 0, 0, sizeof *d);
-    if (d) {
-        unsigned n = d->cores * d->cpus;
-        for (unsigned i = 0; d->cores && i < n && i < 256; i++) {
-            float t = d->temp[i];
-            if (d->deltaToTjMax) t = d->tjMax[i / d->cores % 128] - t;
-            else if (d->fahrenheit) t = (t - 32) * 5 / 9;
-            if (t > 0 && t < 150 && (int)(t + 0.5f) > best) best = (int)(t + 0.5f);
-        }
-        UnmapViewOfFile(d);
+/* Suhu AMD Ryzen (family 17h-1Ah) dibaca sendiri lewat driver PawnIO, modul AMDFamily17
+ * (pawnio/, LGPL-2.1). Alamat register dan rumus mengikuti k10temp (Linux) dan LibreHardwareMonitor.
+ * Perlu hak admin. DLL hanya dimuat dari Program Files, yang tidak bisa ditimpa program biasa. */
+typedef HRESULT(WINAPI *PioOpen)(HANDLE *);
+typedef HRESULT(WINAPI *PioLoad)(HANDLE, const UCHAR *, SIZE_T);
+typedef HRESULT(WINAPI *PioExec)(HANDLE, const char *, const ULONG64 *, SIZE_T, ULONG64 *, SIZE_T, SIZE_T *);
+
+static HANDLE pio, pciMutex;
+static PioExec pioExec;
+
+static int ryzenOpen(void) {
+    static int state; /* 0 belum dicoba, 1 siap, -1 tidak tersedia */
+    if (state) return state > 0;
+    state = -1;
+    WCHAR dir[MAX_PATH], dll[MAX_PATH];
+    if (!GetEnvironmentVariableW(L"ProgramW6432", dir, MAX_PATH)) return 0;
+    swprintf(dll, MAX_PATH, L"%ls\\PawnIO\\PawnIOLib.dll", dir);
+    HMODULE lib = LoadLibraryExW(dll, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+    if (!lib) return 0;
+    PioOpen open = (PioOpen)(void *)GetProcAddress(lib, "pawnio_open");
+    PioLoad load = (PioLoad)(void *)GetProcAddress(lib, "pawnio_load");
+    pioExec = (PioExec)(void *)GetProcAddress(lib, "pawnio_execute");
+    HRSRC res = FindResourceW(NULL, MAKEINTRESOURCEW(101), MAKEINTRESOURCEW(10) /* RCDATA */);
+    if (!open || !load || !pioExec || !res) return 0;
+    const UCHAR *blob = LockResource(LoadResource(NULL, res));
+    /* Gagal di CPU non-AMD atau tanpa hak admin: modul menolak dimuat. */
+    if (FAILED(open(&pio)) || FAILED(load(pio, blob, SizeofResource(NULL, res)))) return 0;
+    pciMutex = CreateMutexW(NULL, FALSE, L"Global\\Access_PCI"); /* dipakai bersama alat monitor lain */
+    state = 1;
+    return 1;
+}
+
+static int smnRead(DWORD address, DWORD *value) {
+    ULONG64 in = address, out = 0;
+    SIZE_T n = 0;
+    if (FAILED(pioExec(pio, "ioctl_read_smn", &in, 1, &out, 1, &n)) || n != 1) return 0;
+    *value = (DWORD)out;
+    return 1;
+}
+
+/* Tctl (suhu CPU) dan CCD terpanas, dalam derajat C; NA bila tidak terbaca. */
+static void readRyzen(int *tctl, int *ccdMax) {
+    *tctl = *ccdMax = NA;
+    if (!ryzenOpen()) return;
+    DWORD wait = pciMutex ? WaitForSingleObject(pciMutex, 10) : WAIT_FAILED;
+    if (wait != WAIT_OBJECT_0 && wait != WAIT_ABANDONED) return;
+    static unsigned model, family;
+    if (!family) {
+        int r[4];
+        __cpuid(1, r[0], r[1], r[2], r[3]);
+        family = (r[0] >> 8 & 0xF) + (r[0] >> 20 & 0xFF);
+        model = (r[0] >> 4 & 0xF) | (r[0] >> 12 & 0xF0);
     }
-    CloseHandle(map);
-    return best;
+    DWORD v;
+    if (smnRead(0x00059800, &v)) {
+        double t = (v >> 21) * 0.125;
+        if ((v & 0x80000) || (v & 0x30000) == 0x30000) t -= 49;
+        if (t > 0 && t < 150) *tctl = (int)(t + 0.5);
+    }
+    /* Letak sensor CCD berbeda antar generasi. */
+    DWORD base = family == 0x1A && model <= 0x2F ? 0x000599F0
+               : model == 0x61 || model == 0x44 ? 0x00059B08 : 0x00059954;
+    for (int i = 0; i < 8; i++) {
+        if (!smnRead(base + i * 4, &v) || !(v & 0xFFF)) continue;
+        double t = (v & 0xFFF) * 0.125 - 305;
+        if (t > 0 && t < 125 && (int)(t + 0.5) > *ccdMax) *ccdMax = (int)(t + 0.5);
+    }
+    ReleaseMutex(pciMutex);
+}
+
+int sensorsCcdMax(void) {
+    int tctl, ccd;
+    readRyzen(&tctl, &ccd);
+    return ccd;
 }
 
 int sensorsProcs(const Proc **out) {
@@ -562,33 +612,6 @@ static void push(float *h, double v) {
     h[HIST - 1] = (float)v;
 }
 
-/* Jalankan Core Temp bila terpasang tapi belum berjalan (MiniStats sudah admin, jadi tanpa UAC).
- * Hanya dari Program Files, yang tidak bisa ditimpa program biasa. */
-static void startCoreTemp(ULONGLONG now) {
-    static ULONGLONG next;
-    if (!next) next = now + 15000; /* beri waktu autostart Core Temp sendiri saat login */
-    if (now < next) return;
-    next = now + 60000;
-    WCHAR dir[MAX_PATH], exe[MAX_PATH];
-    if (!GetEnvironmentVariableW(L"ProgramW6432", dir, MAX_PATH)) return;
-    swprintf(exe, MAX_PATH, L"%ls\\Core Temp\\Core Temp.exe", dir);
-    if (GetFileAttributesW(exe) == INVALID_FILE_ATTRIBUTES) return;
-    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    if (snap == INVALID_HANDLE_VALUE) return;
-    PROCESSENTRY32W e = { .dwSize = sizeof e };
-    int running = 0;
-    for (BOOL ok = Process32FirstW(snap, &e); ok && !running; ok = Process32NextW(snap, &e))
-        running = !lstrcmpiW(e.szExeFile, L"Core Temp.exe");
-    CloseHandle(snap);
-    if (running) return;
-    STARTUPINFOW si = { .cb = sizeof si, .dwFlags = STARTF_USESHOWWINDOW, .wShowWindow = SW_SHOWMINNOACTIVE };
-    PROCESS_INFORMATION pi;
-    if (CreateProcessW(exe, NULL, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
-        CloseHandle(pi.hThread);
-        CloseHandle(pi.hProcess);
-    }
-}
-
 void sensorsSample(int wantGpu) {
     static ULONGLONG last;
     ULONGLONG now = GetTickCount64();
@@ -597,9 +620,9 @@ void sensorsSample(int wantGpu) {
     last = now;
     readCpu();
     readAsus();
-    if (S.cpuTemp == NA) { /* PC non-ASUS: pakai Core Temp */
-        S.cpuTemp = sensorsCoreMax();
-        if (S.cpuTemp == NA) startCoreTemp(now);
+    if (S.cpuTemp == NA) { /* PC non-ASUS */
+        int ccd;
+        readRyzen(&S.cpuTemp, &ccd);
     }
     readRam();
     readDisk(secs);
