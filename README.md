@@ -30,7 +30,7 @@ registry `HKCU\Software\MiniStats`.
 | CPU total dan per core | `NtQuerySystemInformation` |
 | Suhu CPU, kipas, suhu GPU di bar | driver `ATKACPI` (hanya laptop ASUS, perintah baca saja) |
 | Beban, VRAM, daya GPU | `nvml.dll` (NVIDIA), di proses pembantu saat popup terbuka |
-| Suhu CPU dan CCD terpanas (AMD Ryzen) | driver [PawnIO](https://pawnio.eu/) (pasang terpisah), modul `AMDFamily17` |
+| Suhu CPU (AMD Ryzen) | driver [PawnIO](https://pawnio.eu/) (pasang terpisah), modul `AMDFamily17` |
 | RAM, disk, jaringan, baterai | API Windows standar |
 
 Di PC AMD Ryzen non-ASUS, suhu CPU butuh driver PawnIO terpasang; kipas tidak ditampilkan. `pawnio/AMDFamily17.bin`

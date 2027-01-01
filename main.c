@@ -336,8 +336,7 @@ static int widget(Cv *c, int m, int right, int h, int active) {
         pct = v;
         tw = textWidth(c, 11, FW_SEMIBOLD, a) + px(2);
         if (m == M_CPU && C.coreTemp) {
-            int ccd = sensorsCcdMax(), temp = ccd != NA ? ccd : S.cpuTemp;
-            if (ccd != NA) wcscpy(a, L"CCD"); /* "CPU" = suhu CPU keseluruhan */
+            int temp = S.cpuTemp; /* sama dengan angka di popup */
             if (temp != NA) swprintf(b, 32, L"%d\x00B0""C", temp);
             else wcscpy(b, L"-");
             tw = px(32);
@@ -1007,11 +1006,8 @@ static void paintSettings(Cv *c, int w, int h) {
                A_CORETEMP);
         warnRows(c, &y, m);
         text(c, px(228), y + px(8), setW, px(18), 11, FW_NORMAL, 0x5C5C61, DT_LEFT,
-             TR(L"Di AMD Ryzen tampil suhu CCD terpanas, dibaca lewat driver PawnIO.",
-                L"On AMD Ryzen it shows the hottest CCD, read through the PawnIO driver."));
-        text(c, px(228), y + px(26), setW, px(18), 11, FW_NORMAL, 0x5C5C61, DT_LEFT,
-             TR(L"Selain itu pil bertuliskan \"CPU\" dan menampilkan sensor laptop ASUS.",
-                L"Otherwise the pill says \"CPU\" and shows the ASUS laptop sensor."));
+             TR(L"Angkanya sama dengan di popup. Di AMD Ryzen dibaca lewat driver PawnIO.",
+                L"Same value as in the popup. On AMD Ryzen it is read through the PawnIO driver."));
     }
     if (m == M_RAM) {
         const WCHAR *ramModes[] = { TR(L"Persen", L"Percent"), TR(L"GB terpakai", L"Used GB") };

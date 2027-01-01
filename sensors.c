@@ -5,7 +5,6 @@
 #include <winioctl.h>
 #include <powrprof.h>
 #include <psapi.h>
-#include <cpuid.h>
 #include <setupapi.h>
 #include <cfgmgr32.h>
 #include <pdh.h>
@@ -550,40 +549,19 @@ static int smnRead(DWORD address, DWORD *value) {
     return 1;
 }
 
-/* Tctl (suhu CPU) dan CCD terpanas, dalam derajat C; NA bila tidak terbaca. */
-static void readRyzen(int *tctl, int *ccdMax) {
-    *tctl = *ccdMax = NA;
+/* Suhu CPU (Tctl) dalam derajat C; NA bila tidak terbaca. */
+static void readRyzen(int *tctl) {
+    *tctl = NA;
     if (!ryzenOpen()) return;
     DWORD wait = pciMutex ? WaitForSingleObject(pciMutex, 10) : WAIT_FAILED;
     if (wait != WAIT_OBJECT_0 && wait != WAIT_ABANDONED) return;
-    static unsigned model, family;
-    if (!family) {
-        int r[4];
-        __cpuid(1, r[0], r[1], r[2], r[3]);
-        family = (r[0] >> 8 & 0xF) + (r[0] >> 20 & 0xFF);
-        model = (r[0] >> 4 & 0xF) | (r[0] >> 12 & 0xF0);
-    }
     DWORD v;
     if (smnRead(0x00059800, &v)) {
         double t = (v >> 21) * 0.125;
         if ((v & 0x80000) || (v & 0x30000) == 0x30000) t -= 49;
         if (t > 0 && t < 150) *tctl = (int)(t + 0.5);
     }
-    /* Letak sensor CCD berbeda antar generasi. */
-    DWORD base = family == 0x1A && model <= 0x2F ? 0x000599F0
-               : model == 0x61 || model == 0x44 ? 0x00059B08 : 0x00059954;
-    for (int i = 0; i < 8; i++) {
-        if (!smnRead(base + i * 4, &v) || !(v & 0xFFF)) continue;
-        double t = (v & 0xFFF) * 0.125 - 305;
-        if (t > 0 && t < 125 && (int)(t + 0.5) > *ccdMax) *ccdMax = (int)(t + 0.5);
-    }
     ReleaseMutex(pciMutex);
-}
-
-int sensorsCcdMax(void) {
-    int tctl, ccd;
-    readRyzen(&tctl, &ccd);
-    return ccd;
 }
 
 int sensorsProcs(const Proc **out) {
@@ -620,10 +598,7 @@ void sensorsSample(int wantGpu) {
     last = now;
     readCpu();
     readAsus();
-    if (S.cpuTemp == NA) { /* PC non-ASUS */
-        int ccd;
-        readRyzen(&S.cpuTemp, &ccd);
-    }
+    if (S.cpuTemp == NA) readRyzen(&S.cpuTemp); /* PC non-ASUS */
     readRam();
     readDisk(secs);
     readNet(secs);
